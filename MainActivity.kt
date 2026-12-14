@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.*
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -23,8 +24,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -87,7 +91,7 @@ fun buzz(ctx: Context, p: Prefs, strong: Boolean = false) {
 /* ---------- Парсер выражений со скобками ---------- */
 class Parser(private val s: String, private val deg: Boolean) {
     private var p = 0
-    private fun pk() = if (p < s.length) s[p] else ''
+    private fun pk() = if (p < s.length) s[p] else '\u0000'
     fun run(): Double { val v = expr(); if (p != s.length) throw IllegalArgumentException(); return v }
 
     private fun expr(): Double {
@@ -172,7 +176,7 @@ fun fmtNum(d: Double, p: Prefs, group: Boolean): String {
         val body = s.removePrefix("−")
         val ip = body.substringBefore('.')
         val fp = body.substringAfter('.', "")
-        val sc = if (p.i("sep") == 1) " " else ","
+        val sc = if (p.i("sep") == 1) " " else ","
         val g = ip.reversed().chunked(3).joinToString(sc).reversed()
         s = (if (neg) "−" else "") + g + (if (fp.isNotEmpty()) ".$fp" else "")
     }
@@ -437,5 +441,4 @@ fun HistoryTab(p: Prefs, acc: Color, load: (String) -> Unit) {
         if (p.history.isEmpty()) Text("Пока пусто", color = NDim, fontFamily = NFont)
         LazyColumn {
             items(p.history) { (e, r) ->
-                Column(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalAlignment = Alignment.End) {
-                    Text(disp(e, p), color = NDim, fontFamily = NFont, fontSize = 18.sp,
+     
