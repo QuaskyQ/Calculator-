@@ -3,10 +3,13 @@ package com.example.nothingcalc
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.os.VibratorManager
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.core.animateFloatAsState
@@ -15,7 +18,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.*
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -24,11 +26,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -46,7 +45,7 @@ val NDim = Color(0xFF8A8A8A)
 val ACC = listOf(Color(0xFFD71921), Color(0xFFFFFFFF), Color(0xFF3DDC84), Color(0xFF3B82F6), Color(0xFFFFB300))
 val NFont = FontFamily.Monospace
 
-/* ---------- Настройки и история ---------- */
+/* ---------- Settings and history ---------- */
 class Prefs(ctx: Context) {
     private val sp = ctx.getSharedPreferences("nc", 0)
     private val defs = mapOf(
@@ -83,23 +82,27 @@ class Prefs(ctx: Context) {
 
 fun buzz(ctx: Context, p: Prefs, strong: Boolean = false) {
     if (!p.b("haptic")) return
-    val v = ctx.getSystemService(Vibrator::class.java) ?: return
+    val v: Vibrator? = if (Build.VERSION.SDK_INT >= 31)
+        ctx.getSystemService(VibratorManager::class.java)?.defaultVibrator
+    else ctx.getSystemService(Vibrator::class.java)
+    if (v == null || !v.hasVibrator()) return
     val k = if (strong) 2 else 1
     v.vibrate(VibrationEffect.createOneShot((p.i("hDur") * k).toLong(), (p.i("hStr") * k).coerceIn(1, 255)))
 }
 
-/* ---------- Парсер выражений со скобками ---------- */
+/* ---------- Expression parser with brackets ---------- */
 class Parser(private val s: String, private val deg: Boolean) {
     private var p = 0
-    private fun pk() = if (p < s.length) s[p] else '\u0000'
+    private var pct = false
+    private fun pk() = if (p < s.length) s[p] else ''
     fun run(): Double { val v = expr(); if (p != s.length) throw IllegalArgumentException(); return v }
 
     private fun expr(): Double {
         var v = term()
         while (true) {
             when (pk()) {
-                '+' -> { p++; v += term() }
-                '−', '-' -> { p++; v -= term() }
+                '+' -> { p++; val t = term(); v = if (pct) v + v * t else v + t }
+                '−', '-' -> { p++; val t = term(); v = if (pct) v - v * t else v - t }
                 else -> return v
             }
         }
@@ -123,17 +126,20 @@ class Parser(private val s: String, private val deg: Boolean) {
     }
     private fun power(): Double {
         val b = post()
-        if (pk() == '^') { p++; return b.pow(unary()) }
+        if (pk() == '^') { p++; val e = unary(); pct = false; return b.pow(e) }
         return b
     }
     private fun post(): Double {
         var v = atom()
-        while (pk() == '%') { p++; v /= 100 }
+        var any = false
+        while (pk() == '%') { p++; v /= 100; any = true }
+        pct = any
         return v
     }
     private fun atom(): Double {
+        pct = false
         val c = pk()
-        if (c == '(') { p++; val v = expr(); if (pk() == ')') p++; return v }
+        if (c == '(') { p++; val v = expr(); if (pk() == ')') p++; pct = false; return v }
         if (c == 'π') { p++; return PI }
         if (c == '√') { p++; return sqrt(post()) }
         if (c.isDigit() || c == '.') {
@@ -150,6 +156,7 @@ class Parser(private val s: String, private val deg: Boolean) {
             if (pk() != '(') throw IllegalArgumentException()
             p++
             val a = expr(); if (pk() == ')') p++
+            pct = false
             val r = if (deg) Math.toRadians(a) else a
             return when (n) {
                 "sin" -> sin(r); "cos" -> cos(r); "tan" -> tan(r)
@@ -176,7 +183,7 @@ fun fmtNum(d: Double, p: Prefs, group: Boolean): String {
         val body = s.removePrefix("−")
         val ip = body.substringBefore('.')
         val fp = body.substringAfter('.', "")
-        val sc = if (p.i("sep") == 1) " " else ","
+        val sc = if (p.i("sep") == 1) " " else ","
         val g = ip.reversed().chunked(3).joinToString(sc).reversed()
         s = (if (neg) "−" else "") + g + (if (fp.isNotEmpty()) ".$fp" else "")
     }
@@ -184,7 +191,7 @@ fun fmtNum(d: Double, p: Prefs, group: Boolean): String {
 }
 fun disp(s: String, p: Prefs) = if (p.b("comma")) s.replace('.', ',') else s
 
-/* ---------- Точечный Glyph-шрифт 5x7 ---------- */
+/* ---------- Glyph dot font 5x7 ---------- */
 val GLYPHS: Map<Char, List<String>> = mapOf(
     '0' to listOf(".###.", "#...#", "#..##", "#.#.#", "##..#", "#...#", ".###."),
     '1' to listOf("..#..", ".##..", "..#..", "..#..", "..#..", "..#..", ".###."),
@@ -232,7 +239,7 @@ fun DotText(text: String, color: Color, p: Prefs, modifier: Modifier, center: Bo
         }
         var per = ceil(n / bestL.toFloat()).toInt()
         var t = text
-        val minStep = 4.dp.toPx()
+        val minStep = 2.5.dp.toPx()
         if (step < minStep) {
             step = minStep
             per = (w / (6f * step)).toInt().coerceAtLeast(1)
@@ -270,13 +277,16 @@ fun DotText(text: String, color: Color, p: Prefs, modifier: Modifier, center: Bo
     }
 }
 
-/* ---------- Главное приложение ---------- */
+/* ---------- App ---------- */
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        )
         val p = Prefs(applicationContext)
-        setContent { App(p) }
+        setContent { MaterialTheme(colorScheme = darkColorScheme()) { App(p) } }
     }
 }
 
@@ -334,6 +344,7 @@ fun App(p: Prefs) {
             k == "√" -> expr += "√("
             k == "π" -> expr += "π"
         }
+        Unit
     }
 
     Column(Modifier.fillMaxSize().background(bg).systemBarsPadding()) {
@@ -360,7 +371,7 @@ fun App(p: Prefs) {
     }
 }
 
-/* ---------- Калькулятор ---------- */
+/* ---------- Calculator ---------- */
 @Composable
 fun CalcTab(p: Prefs, acc: Color, expr: String, tick: Int, onKey: (String) -> Unit) {
     var ledOn by remember { mutableStateOf(false) }
@@ -380,7 +391,7 @@ fun CalcTab(p: Prefs, acc: Color, expr: String, tick: Int, onKey: (String) -> Un
         Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.Bottom) {
             val shown = disp(expr.ifEmpty { "0" }, p)
             if (p.b("glyph")) {
-                DotText(shown, NWhite, p, Modifier.fillMaxWidth().height((110 * sc).dp))
+                DotText(shown, NWhite, p, Modifier.fillMaxWidth().height((130 * sc).dp))
                 Spacer(Modifier.height(8.dp))
                 DotText(preview, acc, p, Modifier.fillMaxWidth().height((28 * sc).dp))
             } else {
@@ -417,19 +428,24 @@ fun CalcButton(k: String, p: Prefs, acc: Color, modifier: Modifier, onClick: () 
     val isOp = k in listOf("+", "−", "×", "÷")
     val isEq = k == "="
     val small = k in listOf("√", "^", "%", "π")
-    val fg = when { isEq -> NWhite; isOp || k == "AC" -> acc; small -> NDim; else -> NWhite }
+    val fg = when {
+        isEq -> if (acc == NWhite) NBlack else NWhite
+        isOp || k == "AC" -> acc
+        small -> NDim
+        else -> NWhite
+    }
     val shape = when (p.i("btn")) { 0 -> CircleShape; 1 -> RoundedCornerShape(18.dp); else -> RoundedCornerShape(4.dp) }
     Box(modifier.padding(4.dp).clip(shape)
         .background(if (isEq) acc else if (small) Color.Transparent else NGray)
         .then(if (isOp || small) Modifier.border(1.dp, if (isOp) acc else NGray, shape) else Modifier)
         .clickable(onClick = onClick), contentAlignment = Alignment.Center) {
         if (p.b("glyph") && k.all { GLYPHS.containsKey(it) })
-            DotText(k, fg, p, Modifier.width(if (k.length > 1) 56.dp else 34.dp).height(if (small) 18.dp else 26.dp), center = true)
+            DotText(k, fg, p, Modifier.width(if (k.length > 1) 56.dp else 34.dp).height(if (small) 20.dp else 30.dp), center = true)
         else Text(k, color = fg, fontFamily = NFont, fontSize = 24.sp)
     }
 }
 
-/* ---------- История ---------- */
+/* ---------- History ---------- */
 @Composable
 fun HistoryTab(p: Prefs, acc: Color, load: (String) -> Unit) {
     Column(Modifier.fillMaxSize().padding(16.dp)) {
@@ -441,4 +457,204 @@ fun HistoryTab(p: Prefs, acc: Color, load: (String) -> Unit) {
         if (p.history.isEmpty()) Text("Пока пусто", color = NDim, fontFamily = NFont)
         LazyColumn {
             items(p.history) { (e, r) ->
-     
+                Column(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalAlignment = Alignment.End) {
+                    Text(disp(e, p), color = NDim, fontFamily = NFont, fontSize = 18.sp, textAlign = TextAlign.End,
+                        modifier = Modifier.clickable { load(e) })
+                    Text("= " + disp(r, p), color = acc, fontFamily = NFont, fontSize = 30.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clickable { load(r) })
+                    HorizontalDivider(Modifier.padding(top = 10.dp), color = NGray)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun Pill(t: String, bg: Color, onClick: () -> Unit) {
+    Box(Modifier.clip(CircleShape).background(bg).clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp)) {
+        Text(t, color = if (bg == NWhite) NBlack else NWhite, fontFamily = NFont, fontSize = 12.sp, letterSpacing = 1.sp)
+    }
+}
+/* ---------- Moscow buses ---------- */
+data class Route(val num: String, val dir: String, val first: Int, val last: Int, val minI: Int, val maxI: Int)
+
+val BUILT = listOf(
+    Route("А", "МЦД Калитники — м. Чистые пруды", 5 * 60 + 23, 1440 + 27, 4, 29),
+    Route("е70", "138-й квартал Выхина — м. Китай-город", 5 * 60 + 11, 1440 + 62, 6, 12)
+)
+fun hm(s: String): Int? {
+    val a = s.trim().split(":"); if (a.size != 2) return null
+    val h = a[0].toIntOrNull() ?: return null
+    val m = a[1].toIntOrNull() ?: return null
+    return h * 60 + m
+}
+fun hmStr(m: Int) = "%02d:%02d".format((m / 60) % 24, m % 60)
+fun parseRoutes(s: String): List<Route> = s.lines().mapNotNull { l ->
+    val x = l.split('|'); if (x.size != 5) return@mapNotNull null
+    val f = hm(x[2]) ?: return@mapNotNull null
+    var e = hm(x[3]) ?: return@mapNotNull null
+    if (e < f) e += 1440
+    val iv = x[4].toIntOrNull() ?: return@mapNotNull null
+    Route(x[0], x[1], f, e, iv, iv)
+}
+fun status(r: Route): String {
+    val c = java.util.Calendar.getInstance()
+    var now = c.get(java.util.Calendar.HOUR_OF_DAY) * 60 + c.get(java.util.Calendar.MINUTE)
+    if (now < r.first && now + 1440 <= r.last) now += 1440
+    return if (now in r.first..r.last) "ходит сейчас · ждать до ${r.maxI} мин" else "не ходит · старт в ${hmStr(r.first)}"
+}
+
+@Composable
+fun tfc(acc: Color) = OutlinedTextFieldDefaults.colors(
+    focusedTextColor = NWhite, unfocusedTextColor = NWhite, focusedBorderColor = acc,
+    unfocusedBorderColor = NDim, cursorColor = acc, focusedLabelColor = acc, unfocusedLabelColor = NDim
+)
+
+@Composable
+fun BusTab(p: Prefs, acc: Color) {
+    val ctx = LocalContext.current
+    var q by remember { mutableStateOf("") }
+    var user by remember { mutableStateOf(parseRoutes(p.routes)) }
+    var fNum by remember { mutableStateOf("") }
+    var fDir by remember { mutableStateOf("") }
+    var fInt by remember { mutableStateOf("10") }
+    var fFrom by remember { mutableStateOf("05:00") }
+    var fTo by remember { mutableStateOf("00:30") }
+    val list = (BUILT + user).filter { it.num.contains(q, true) || it.dir.contains(q, true) }
+
+    LazyColumn(Modifier.fillMaxSize().padding(16.dp).imePadding()) {
+        item {
+            Text("MOSCOW BUS", color = NDim, fontFamily = NFont, fontSize = 12.sp, letterSpacing = 3.sp)
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(q, { q = it }, label = { Text("Маршрут или направление") },
+                singleLine = true, colors = tfc(acc), modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(8.dp))
+            Pill("ОФИЦИАЛЬНОЕ РАСПИСАНИЕ", acc) {
+                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://transport.mos.ru/transport/schedule")))
+            }
+            Spacer(Modifier.height(12.dp))
+        }
+        items(list) { r ->
+            Column(Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(16.dp)).background(NGray).padding(14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(r.num, color = acc, fontFamily = NFont, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.width(12.dp))
+                    Text(r.dir, color = NWhite, fontSize = 14.sp)
+                }
+                Spacer(Modifier.height(6.dp))
+                val iv = if (r.minI == r.maxI) "каждые ${r.minI} мин" else "каждые ${r.minI}–${r.maxI} мин"
+                Text("${hmStr(r.first)} – ${hmStr(r.last)} · $iv", color = NDim, fontFamily = NFont, fontSize = 12.sp)
+                Text(status(r), color = NWhite, fontFamily = NFont, fontSize = 12.sp)
+            }
+        }
+        item {
+            Spacer(Modifier.height(16.dp))
+            Text("ДОБАВИТЬ МАРШРУТ", color = acc, fontFamily = NFont, fontSize = 12.sp, letterSpacing = 2.sp)
+            OutlinedTextField(fNum, { fNum = it }, label = { Text("Номер") }, singleLine = true, colors = tfc(acc), modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(fDir, { fDir = it }, label = { Text("Направление") }, singleLine = true, colors = tfc(acc), modifier = Modifier.fillMaxWidth())
+            Row {
+                OutlinedTextField(fFrom, { fFrom = it }, label = { Text("С") }, singleLine = true, colors = tfc(acc), modifier = Modifier.weight(1f))
+                OutlinedTextField(fTo, { fTo = it }, label = { Text("До") }, singleLine = true, colors = tfc(acc), modifier = Modifier.weight(1f))
+                OutlinedTextField(fInt, { fInt = it }, label = { Text("Мин") }, singleLine = true, colors = tfc(acc), modifier = Modifier.weight(1f))
+            }
+            Spacer(Modifier.height(8.dp))
+            Pill("СОХРАНИТЬ", NGray) {
+                if (fNum.isNotBlank() && hm(fFrom) != null && hm(fTo) != null && fInt.toIntOrNull() != null) {
+                    val line = "${fNum.trim().replace('|', ' ')}|${fDir.trim().replace('|', ' ')}|$fFrom|$fTo|$fInt"
+                    p.routes = (p.routes.lines().filter { it.isNotBlank() } + line).joinToString("
+")
+                    user = parseRoutes(p.routes); fNum = ""; fDir = ""
+                }
+            }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+                                                                                                 }
+
+
+    /* ---------- Settings ---------- */
+@Composable
+fun Sec(t: String, acc: Color) = Text(t.uppercase(), color = acc, fontFamily = NFont, fontSize = 12.sp,
+    letterSpacing = 2.sp, modifier = Modifier.padding(top = 22.dp, bottom = 6.dp))
+
+@Composable
+fun SwitchRow(title: String, k: String, p: Prefs, acc: Color) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, color = NWhite, modifier = Modifier.weight(1f))
+        Switch(p.b(k), { p.set(k, if (it) 1 else 0) }, colors = SwitchDefaults.colors(
+            checkedTrackColor = acc, checkedThumbColor = if (acc == NWhite) NBlack else NWhite,
+            uncheckedTrackColor = NGray, uncheckedThumbColor = NDim, uncheckedBorderColor = NDim))
+    }
+}
+
+@Composable
+fun SliderRow(title: String, k: String, r: IntRange, suffix: String, p: Prefs, acc: Color) {
+    Column(Modifier.padding(vertical = 2.dp)) {
+        Row { Text(title, color = NWhite, modifier = Modifier.weight(1f)); Text("${p.i(k)}$suffix", color = NDim, fontFamily = NFont) }
+        Slider(p.i(k).toFloat(), { p.set(k, it.roundToInt()) }, valueRange = r.first.toFloat()..r.last.toFloat(),
+            colors = SliderDefaults.colors(thumbColor = acc, activeTrackColor = acc, inactiveTrackColor = NGray))
+    }
+}
+
+@Composable
+fun ChoiceRow(title: String, k: String, opts: List<String>, p: Prefs, acc: Color) {
+    Column(Modifier.padding(vertical = 6.dp)) {
+        Text(title, color = NWhite)
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            opts.forEachIndexed { i, o ->
+                Box(Modifier.clip(CircleShape).background(if (p.i(k) == i) acc else NGray)
+                    .clickable { p.set(k, i) }.padding(horizontal = 14.dp, vertical = 7.dp)) {
+                    Text(o, color = if (p.i(k) == i && acc == NWhite) NBlack else NWhite, fontSize = 12.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SettingsTab(p: Prefs, acc: Color) {
+    val ctx = LocalContext.current
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
+        Text("SETTINGS", color = NDim, fontFamily = NFont, fontSize = 12.sp, letterSpacing = 3.sp)
+
+        Sec("Вибрация", acc)
+        SwitchRow("Виброотклик", "haptic", p, acc)
+        SliderRow("Сила (мягко — слабее)", "hStr", 1..255, "", p, acc)
+        SliderRow("Длительность", "hDur", 5..40, " мс", p, acc)
+        SwitchRow("Сильнее на операторах", "hOp", p, acc)
+        SwitchRow("Вибро на «=»", "hEq", p, acc)
+        SwitchRow("Вибро в меню", "hNav", p, acc)
+        Pill("ПРОВЕРИТЬ", NGray) { buzz(ctx, p) }
+
+        Sec("Glyph-стиль", acc)
+        SwitchRow("Точечный шрифт", "glyph", p, acc)
+        SliderRow("Размер точек", "dot", 30..100, "%", p, acc)
+        SliderRow("Яркость", "bright", 30..100, "%", p, acc)
+        ChoiceRow("Форма точек", "shape", listOf("Круг", "Квадрат"), p, acc)
+        SwitchRow("Сетка погашенных точек", "grid", p, acc)
+        SwitchRow("LED при нажатии", "led", p, acc)
+        ChoiceRow("Акцент", "accent", listOf("Красный", "Белый", "Зелёный", "Синий", "Янтарь"), p, acc)
+
+        Sec("Калькулятор", acc)
+        SliderRow("Знаков после запятой", "dec", 0..12, "", p, acc)
+        ChoiceRow("Разделитель тысяч", "sep", listOf("Нет", "Пробел", "Запятая"), p, acc)
+        SwitchRow("Десятичная запятая", "comma", p, acc)
+        ChoiceRow("Углы", "deg", listOf("Радианы", "Градусы"), p, acc)
+        SwitchRow("Автозакрытие скобок", "autoClose", p, acc)
+        SwitchRow("Живой предпросмотр", "preview", p, acc)
+
+        Sec("История", acc)
+        SwitchRow("Сохранять историю", "save", p, acc)
+        SliderRow("Максимум записей", "hMax", 10..500, "", p, acc)
+
+        Sec("Интерфейс", acc)
+        ChoiceRow("Форма кнопок", "btn", listOf("Круглые", "Скруглённые", "Квадратные"), p, acc)
+        ChoiceRow("Фон", "bg", listOf("Чёрный", "Графит"), p, acc)
+        SliderRow("Масштаб дисплея", "scale", 70..130, "%", p, acc)
+        SwitchRow("Не гасить экран", "awake", p, acc)
+
+        Spacer(Modifier.height(20.dp))
+        Pill("СБРОСИТЬ НАСТРОЙКИ", NGray) { p.reset() }
+        Spacer(Modifier.height(24.dp))
+    }
+}
